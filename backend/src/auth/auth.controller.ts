@@ -17,7 +17,7 @@ export class AuthController {
 
     const is_admin = Boolean(
       user.is_admin === true ||
-      user.is_Admin === true ||
+      (user as any).is_Admin === true ||
       user.role === UserRole.ADMIN,
     );
 
@@ -47,7 +47,7 @@ export class AuthController {
 
     const is_admin = Boolean(
       user.is_admin === true ||
-      user.is_Admin === true ||
+      (user as any).is_Admin === true ||
       user.role === UserRole.ADMIN,
     );
 

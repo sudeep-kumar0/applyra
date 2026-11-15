@@ -20,21 +20,28 @@ async function runMigration() {
     const usersCollection = db.collection('users');
     const planHistoriesCollection = db.collection('plan_histories');
 
-    // 1. Backfill is_admin: true for any existing ADMIN users
+    // 1. By default, every user without is_admin === true must be is_admin: false
+    const defaultFalseResult = await usersCollection.updateMany(
+      { is_admin: { $ne: true } },
+      { $set: { is_admin: false } }
+    );
+    console.log(`👥 Defaulted ${defaultFalseResult.matchedCount} user(s) -> is_admin: false`);
+
+    // 2. Ensure all non-ADMIN role users are strictly is_admin: false
+    const nonAdminResult = await usersCollection.updateMany(
+      { role: { $ne: 'ADMIN' } },
+      { $set: { is_admin: false } }
+    );
+    console.log(`🔒 Verified ${nonAdminResult.matchedCount} non-admin user(s) -> is_admin: false`);
+
+    // 3. Backfill is_admin: true ONLY for verified ADMIN role users
     const adminResult = await usersCollection.updateMany(
       { role: 'ADMIN', is_admin: { $ne: true } },
       { $set: { is_admin: true } }
     );
-    console.log(`🛡️  Updated ${adminResult.modifiedCount} admin user(s) -> is_admin: true`);
+    console.log(`🛡️  Updated ${adminResult.modifiedCount} admin user(s) with role 'ADMIN' -> is_admin: true`);
 
-    // 2. Backfill is_admin: false for any existing users without the field
-    const userResult = await usersCollection.updateMany(
-      { is_admin: { $exists: false } },
-      { $set: { is_admin: false } }
-    );
-    console.log(`👥 Updated ${userResult.modifiedCount} user(s) without is_admin -> is_admin: false`);
-
-    // 3. Migrate old orders collection to plan_histories if exists
+    // 4. Migrate old orders collection to plan_histories if exists
     const collections = await db.listCollections().toArray();
     const collectionNames = collections.map((c) => c.name);
 
@@ -53,16 +60,26 @@ async function runMigration() {
       }
     }
 
-    // 4. Ensure user indexes
+    // 5. Ensure user indexes
     await usersCollection.createIndex({ is_admin: 1 }, { background: true });
     await usersCollection.createIndex({ 'subscription.status': 1 }, { background: true });
     console.log('📑 Verified user indexes.');
 
-    // 5. Ensure plan_histories indexes
+    // 6. Ensure plan_histories indexes
     await planHistoriesCollection.createIndex({ userId: 1 }, { background: true });
     await planHistoriesCollection.createIndex({ gatewayOrderId: 1 }, { unique: true, background: true });
     await planHistoriesCollection.createIndex({ status: 1 }, { background: true });
     console.log('📑 Verified plan_histories indexes.');
+
+    // 7. Verification summary
+    const totalUsers = await usersCollection.countDocuments();
+    const adminCount = await usersCollection.countDocuments({ is_admin: true });
+    const standardUsersCount = await usersCollection.countDocuments({ is_admin: false });
+
+    console.log(`\n📊 Database State Summary:`);
+    console.log(`   Total Users: ${totalUsers}`);
+    console.log(`   Admins (is_admin: true): ${adminCount}`);
+    console.log(`   Standard Users (is_admin: false): ${standardUsersCount}`);
 
     console.log('\n🎉 Migration completed successfully!\n');
   } catch (error) {

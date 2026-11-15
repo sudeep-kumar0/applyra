@@ -21,22 +21,22 @@ export class UsersService {
     return this.userModel.findById(id).exec();
   }
 
-  async syncSupabaseUser(supabaseUserId: string, email: string): Promise<UserDocument> {
+  async createOrUpdateFromSupabase(supabaseUserId: string, email: string): Promise<UserDocument> {
     const normalizedEmail = email.toLowerCase().trim();
     let user = await this.userModel.findOne({
       $or: [{ supabaseUserId }, { email: normalizedEmail }],
     });
 
     if (!user) {
-      this.logger.log(`Creating new MongoDB user for Supabase ID: ${supabaseUserId}`);
       user = new this.userModel({
         supabaseUserId,
         email: normalizedEmail,
         role: UserRole.USER, // Mandatory default: NEVER allow client to choose ADMIN
-        is_admin: false,
+        is_admin: false, // Default is_admin to false
         lastLoginAt: new Date(),
       });
       await user.save();
+      this.logger.log(`Created new standard user in MongoDB: ${normalizedEmail}`);
     } else {
       user.supabaseUserId = supabaseUserId;
       user.lastLoginAt = new Date();
@@ -55,27 +55,5 @@ export class UsersService {
       { new: true },
     );
     return user;
-  }
-
-  async setIsAdmin(email: string, is_admin: boolean): Promise<UserDocument | null> {
-    const normalizedEmail = email.toLowerCase().trim();
-    return this.userModel.findOneAndUpdate(
-      { email: normalizedEmail },
-      { is_admin, role: is_admin ? UserRole.ADMIN : UserRole.USER },
-      { new: true },
-    );
-  }
-
-  async countUsers(): Promise<number> {
-    return this.userModel.countDocuments();
-  }
-
-  async findAll(page = 1, limit = 20): Promise<{ users: UserDocument[]; total: number }> {
-    const skip = (page - 1) * limit;
-    const [users, total] = await Promise.all([
-      this.userModel.find().select('-__v').sort({ createdAt: -1 }).skip(skip).limit(limit).exec(),
-      this.userModel.countDocuments(),
-    ]);
-    return { users, total };
   }
 }

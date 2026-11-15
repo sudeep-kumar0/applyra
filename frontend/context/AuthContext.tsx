@@ -53,6 +53,10 @@ interface AuthContextType {
   isAdmin: boolean;
   login: (email: string, password: string) => Promise<{ error: any; data: any }>;
   signup: (email: string, password: string, fullName: string) => Promise<{ error: any; data: any }>;
+  signInWithOAuth: (
+    provider: 'google' | 'linkedin_oidc',
+    redirectTo?: string,
+  ) => Promise<{ error: any; data: any }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -67,6 +71,7 @@ const AuthContext = createContext<AuthContextType>({
   isAdmin: false,
   login: async () => ({ error: null, data: null }),
   signup: async () => ({ error: null, data: null }),
+  signInWithOAuth: async () => ({ error: null, data: null }),
   logout: async () => {},
   refreshProfile: async () => {},
   refreshUser: async () => {},
@@ -129,7 +134,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
-    // Initial session retrieval
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
       setUser(session?.user ?? null);
@@ -139,7 +143,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
     });
 
-    // Listen to auth state transitions
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
@@ -174,6 +177,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return res;
   };
 
+  const signInWithOAuth = async (
+    provider: 'google' | 'linkedin_oidc',
+    redirectTo?: string,
+  ) => {
+    const callbackUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/auth/callback${
+            redirectTo ? `?redirect=${encodeURIComponent(redirectTo)}` : ''
+          }`
+        : undefined;
+
+    const res = await supabase.auth.signInWithOAuth({
+      provider,
+      options: {
+        redirectTo: callbackUrl,
+        queryParams:
+          provider === 'google'
+            ? {
+                access_type: 'offline',
+                prompt: 'consent',
+              }
+            : undefined,
+      },
+    });
+    return res;
+  };
+
   const logout = async () => {
     await supabase.auth.signOut();
     setUser(null);
@@ -200,6 +230,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAdmin,
         login,
         signup,
+        signInWithOAuth,
         logout,
         refreshProfile,
         refreshUser,
