@@ -13,6 +13,12 @@ export interface MongoUser {
   is_admin?: boolean;
   is_Admin?: boolean;
   isAdmin?: boolean;
+  subscription?: {
+    planId: string;
+    status: string;
+    currentPeriodEnd?: string | null;
+    orderId?: string | null;
+  };
   lastLoginAt: string;
   createdAt: string;
 }
@@ -49,11 +55,24 @@ interface AuthContextType {
   signup: (email: string, password: string, fullName: string) => Promise<{ error: any; data: any }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<AuthContextType>({
+  user: null,
+  mongoUser: null,
+  profile: null,
+  session: null,
+  isLoading: true,
+  isAdmin: false,
+  login: async () => ({ error: null, data: null }),
+  signup: async () => ({ error: null, data: null }),
+  logout: async () => {},
+  refreshProfile: async () => {},
+  refreshUser: async () => {},
+});
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<SupabaseUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [mongoUser, setMongoUser] = useState<MongoUser | null>(null);
@@ -72,7 +91,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.warn('Could not sync user with MongoDB API:', err);
-      // Fallback in case backend is offline during early frontend dev
       if (fallbackUser) {
         setMongoUser({
           id: fallbackUser.id,
@@ -95,6 +113,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.warn('Error fetching profile:', err);
+    }
+  };
+
+  const refreshUser = async () => {
+    try {
+      const res = await fetchApi('/auth/me');
+      if (res && res.user) {
+        setMongoUser(res.user);
+        if (res.profile) setProfile(res.profile);
+      }
+    } catch (err) {
+      console.warn('Error refreshing user:', err);
     }
   };
 
@@ -136,15 +166,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signup = async (email: string, password: string, fullName: string) => {
-    // MANDATORY RULE: Role is ALWAYS USER. No admin registration allowed from frontend.
     const res = await supabase.auth.signUp({
       email,
       password,
-      options: {
-        data: {
-          full_name: fullName,
-        },
-      },
+      options: { data: { full_name: fullName } },
     });
     return res;
   };
@@ -177,17 +202,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signup,
         logout,
         refreshProfile,
+        refreshUser,
       }}
     >
       {children}
     </AuthContext.Provider>
   );
-}
+};
 
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-}
+export const useAuth = () => useContext(AuthContext);

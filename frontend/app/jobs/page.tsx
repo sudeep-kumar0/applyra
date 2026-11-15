@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { usePlanAccess } from '@/hooks/usePlanAccess';
 import { fetchApi } from '@/lib/api';
 import ContextualAuthModal, { ContextualAuthType } from '@/components/ContextualAuthModal';
 import DidYouApplyModal from '@/components/DidYouApplyModal';
@@ -22,6 +23,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronLeft,
+  Lock,
+  ArrowRight,
 } from 'lucide-react';
 
 interface JobListing {
@@ -197,6 +200,13 @@ function JobsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
+  const { getLimit, activePlanId } = usePlanAccess();
+
+  // Max visible jobs allowed on the user's plan (-1 = unlimited, 25 for starter, 10 for free)
+  const maxAllowed = getLimit('maxVisibleJobs');
+
+  // Page size: 25 items per page for a rich 25-job view on Starter
+  const pageSize = 25;
 
   // Initialize filter state from URL query parameters
   const [search, setSearch] = useState(searchParams.get('search') || '');
@@ -214,7 +224,6 @@ function JobsContent() {
   });
   const [totalPages, setTotalPages] = useState<number>(1);
   const [totalJobs, setTotalJobs] = useState<number>(0);
-  const pageSize = 12;
 
   const [jobs, setJobs] = useState<JobListing[]>(FALLBACK_SEED_JOBS);
   const [loading, setLoading] = useState(false);
@@ -228,7 +237,7 @@ function JobsContent() {
       .then((res) => {
         if (res && res.applications) {
           const slugs = res.applications
-            .map((a: any) => (a.jobId && a.jobId.slug) ? a.jobId.slug : null)
+            .map((a: any) => (a.jobId && a.jobId.slug ? a.jobId.slug : null))
             .filter(Boolean);
           setSavedJobSlugs(slugs);
         }
@@ -243,7 +252,7 @@ function JobsContent() {
   const [applyModalOpen, setApplyModalOpen] = useState(false);
   const [applyModalJob, setApplyModalJob] = useState<JobListing | null>(null);
 
-  // Sync state to URL Query Parameters so Back Button preserves exact search state
+  // Sync state to URL Query Parameters
   const syncParamsToUrl = useCallback(() => {
     const params = new URLSearchParams();
     if (search.trim()) params.set('search', search.trim());
@@ -266,7 +275,7 @@ function JobsContent() {
     syncParamsToUrl();
   }, [syncParamsToUrl]);
 
-  // When any filter/search changes (but NOT currentPage), reset to page 1
+  // When any filter/search changes, reset to page 1
   const prevFiltersRef = React.useRef({ search, location, category, workMode, jobType, sourceFilter, sort });
   useEffect(() => {
     const prev = prevFiltersRef.current;
@@ -285,7 +294,7 @@ function JobsContent() {
     }
   }, [search, location, category, workMode, jobType, sourceFilter, sort]);
 
-  // Fetch jobs from backend REST API with fallback to local seed data
+  // Fetch jobs from backend REST API
   useEffect(() => {
     let isCancelled = false;
 
@@ -308,9 +317,17 @@ function JobsContent() {
         if (res.ok) {
           const data = await res.json();
           if (!isCancelled && data && Array.isArray(data.jobs)) {
-            setJobs(data.jobs);
+            // Apply plan ceiling on Starter (first 25 jobs preview)
+            const visibleList =
+              maxAllowed !== -1 && currentPage === 1
+                ? data.jobs.slice(0, maxAllowed)
+                : data.jobs;
+
+            setJobs(visibleList);
             setTotalJobs(data.total !== undefined ? data.total : data.jobs.length);
-            setTotalPages(data.totalPages || Math.ceil((data.total || data.jobs.length) / pageSize) || 1);
+            setTotalPages(
+              data.totalPages || Math.ceil((data.total || data.jobs.length) / pageSize) || 1,
+            );
             setLoading(false);
             return;
           }
@@ -321,7 +338,7 @@ function JobsContent() {
 
       if (isCancelled) return;
 
-      // Local fallback filter if backend is unreachable or has no items matching
+      // Local fallback filter
       let filtered = [...FALLBACK_SEED_JOBS];
       if (search.trim()) {
         const s = search.toLowerCase();
@@ -338,38 +355,36 @@ function JobsContent() {
         );
       }
       if (category !== 'All') {
-        filtered = filtered.filter(
-          (j) => j.category.toLowerCase() === category.toLowerCase(),
-        );
+        filtered = filtered.filter((j) => j.category === category);
       }
       if (workMode !== 'All') {
-        filtered = filtered.filter((j) => j.workMode.toLowerCase() === workMode.toLowerCase());
+        filtered = filtered.filter((j) => j.workMode === workMode);
       }
       if (jobType !== 'All') {
-        filtered = filtered.filter((j) => j.jobType.toLowerCase() === jobType.toLowerCase());
+        filtered = filtered.filter((j) => j.jobType === jobType);
       }
       if (sourceFilter !== 'All') {
-        filtered = filtered.filter(
-          (j) => j.source.toLowerCase() === sourceFilter.toLowerCase(),
+        filtered = filtered.filter((j) =>
+          j.source.toLowerCase().includes(sourceFilter.toLowerCase()),
         );
       }
-      const totalFiltered = filtered.length;
-      const startIdx = (currentPage - 1) * pageSize;
-      const paginatedFallback = filtered.slice(startIdx, startIdx + pageSize);
-      setJobs(paginatedFallback);
-      setTotalJobs(totalFiltered);
-      setTotalPages(Math.ceil(totalFiltered / pageSize) || 1);
+
+      const total = filtered.length;
+      setTotalJobs(total);
+      setTotalPages(Math.ceil(total / pageSize) || 1);
+      const startIndex = (currentPage - 1) * pageSize;
+      setJobs(filtered.slice(startIndex, startIndex + pageSize));
       setLoading(false);
     }
 
     loadJobs();
-
     return () => {
       isCancelled = true;
     };
-  }, [search, location, category, workMode, jobType, sourceFilter, sort, currentPage]);
+  }, [search, location, category, workMode, jobType, sourceFilter, sort, currentPage, maxAllowed]);
 
-  const handleSaveClick = async (job: JobListing) => {
+  const handleSaveJobToggle = async (job: JobListing, e: React.MouseEvent) => {
+    e.stopPropagation();
     if (!user) {
       setSelectedJob(job);
       setAuthModalType('save_job');
@@ -379,11 +394,9 @@ function JobsContent() {
     const jobId = job._id || job.slug;
     const isAlreadySaved = savedJobSlugs.includes(job.slug);
     if (isAlreadySaved) {
-      // Optimistically remove from saved (UI only — no unsave endpoint yet)
       setSavedJobSlugs((prev) => prev.filter((s) => s !== job.slug));
       return;
     }
-    // Optimistically mark as saved in UI
     setSavedJobSlugs((prev) => [...prev, job.slug]);
     try {
       await fetchApi('/applications/click', {
@@ -391,7 +404,6 @@ function JobsContent() {
         body: JSON.stringify({ jobId }),
       });
     } catch (err) {
-      // Revert if failed
       setSavedJobSlugs((prev) => prev.filter((s) => s !== job.slug));
       console.warn('Could not save job:', err);
     }
@@ -413,7 +425,6 @@ function JobsContent() {
       return;
     }
 
-    // If unauthenticated: open contextual auth modal
     if (!user) {
       setSelectedJob(job);
       setAuthModalType('apply_track');
@@ -421,8 +432,6 @@ function JobsContent() {
       return;
     }
 
-    // Authenticated apply flow:
-    // 1. Record apply attempt in MongoDB via background click tracking
     try {
       await fetchApi('/applications/click', {
         method: 'POST',
@@ -432,10 +441,7 @@ function JobsContent() {
       console.warn('Could not record apply click to MongoDB:', err);
     }
 
-    // 2. Open official external job link in a new tab
     window.open(job.originalUrl, '_blank', 'noopener,noreferrer');
-
-    // 3. Prompt user with "Did you apply for this job?" modal
     setApplyModalJob(job);
     setApplyModalOpen(true);
   };
@@ -448,12 +454,15 @@ function JobsContent() {
     if (workMode !== 'All') params.set('workMode', workMode);
     if (jobType !== 'All') params.set('jobType', jobType);
     if (sourceFilter !== 'All') params.set('source', sourceFilter);
-    if (sort !== 'recent') params.set('sort', sort);
     return params.toString();
   };
 
-  const sourceBadgeColor = (source: string) => {
-    switch (source?.toLowerCase()) {
+  const getSourceBadgeStyle = (sourceName: string) => {
+    const s = sourceName.toLowerCase();
+    switch (s) {
+      case 'company career website':
+      case 'company careers':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
       case 'linkedin':
         return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-900';
       case 'naukri':
@@ -578,103 +587,93 @@ function JobsContent() {
                   setWorkMode('All');
                   setJobType('All');
                   setSourceFilter('All');
-                  setSearch('');
-                  setLocation('');
                   setCurrentPage(1);
                 }}
                 className="text-xs text-brand-600 dark:text-brand-400 hover:underline"
               >
-                Reset All
+                Reset
               </button>
             </div>
 
-            {/* Category Dropdown (All 18 Categories) */}
+            {/* Category Filter */}
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-2">
-                Job Category
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Category
               </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full text-xs p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none"
               >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat === 'All' ? 'All Categories (18)' : cat}
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>
             </div>
 
-            {/* Job Source Dropdown */}
+            {/* Work Mode Filter */}
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-2">
-                Job Source
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Work Mode
+              </label>
+              <div className="space-y-1.5">
+                {['All', 'In-office', 'Hybrid', 'Remote'].map((mode) => (
+                  <label key={mode} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="workMode"
+                      value={mode}
+                      checked={workMode === mode}
+                      onChange={() => setWorkMode(mode)}
+                      className="text-brand-600 focus:ring-brand-500"
+                    />
+                    <span>{mode}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Job Type Filter */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Job Type
+              </label>
+              <div className="space-y-1.5">
+                {['All', 'Full-time', 'Part-time', 'Contract', 'Internship'].map((type) => (
+                  <label key={type} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="jobType"
+                      value={type}
+                      checked={jobType === type}
+                      onChange={() => setJobType(type)}
+                      className="text-brand-600 focus:ring-brand-500"
+                    />
+                    <span>{type}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Source Filter */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Posting Source
               </label>
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
-                className="w-full text-xs p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none"
               >
-                {SOURCES.map((src) => (
-                  <option key={src} value={src}>
-                    {src === 'All' ? 'All Sources' : src}
+                {SOURCES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
                   </option>
                 ))}
               </select>
             </div>
-
-            {/* Work Mode */}
-            <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-2">
-                Work Mode
-              </label>
-              <div className="space-y-1.5 text-xs">
-                {['All', 'Remote', 'Hybrid', 'On-site'].map((mode) => (
-                  <button
-                    key={mode}
-                    onClick={() => setWorkMode(mode)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg transition ${
-                      workMode === mode
-                        ? 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300 font-semibold'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Job Type */}
-            <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-2">
-                Job Type
-              </label>
-              <div className="space-y-1.5 text-xs">
-                {['All', 'Full-time', 'Part-time', 'Internship', 'Contract'].map((type) => (
-                  <button
-                    key={type}
-                    onClick={() => setJobType(type)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg transition ${
-                      jobType === type
-                        ? 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300 font-semibold'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {type}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Mobile Done button */}
-            <button
-              onClick={() => setShowMobileFilters(false)}
-              className="lg:hidden w-full py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold text-xs shadow-sm transition"
-            >
-              Done / View Jobs
-            </button>
           </div>
         </div>
 
@@ -682,14 +681,26 @@ function JobsContent() {
         <div className="lg:col-span-3 space-y-4">
           <div className="flex items-center justify-between text-xs text-slate-500 pb-2">
             <span>
-              {totalJobs > 0
-                ? (
-                    totalPages > 1
-                      ? <>Showing <strong>{(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, totalJobs)}</strong> of <strong>{totalJobs}</strong> job{totalJobs !== 1 ? 's' : ''}</>
-                      : <><strong>{totalJobs}</strong> job{totalJobs !== 1 ? 's' : ''} found</>
-                  )
-                : 'No jobs found'
-              }
+              {totalJobs > 0 ? (
+                maxAllowed !== -1 && totalJobs > maxAllowed ? (
+                  <>
+                    Showing <strong>1–{Math.min(maxAllowed, jobs.length)}</strong> of <strong>{totalJobs}</strong> jobs{' '}
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                      (Starter preview limit: {maxAllowed} jobs)
+                    </span>
+                  </>
+                ) : totalPages > 1 ? (
+                  <>
+                    Showing <strong>{(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, totalJobs)}</strong> of <strong>{totalJobs}</strong> jobs
+                  </>
+                ) : (
+                  <>
+                    <strong>{totalJobs}</strong> job{totalJobs !== 1 ? 's' : ''} found
+                  </>
+                )
+              ) : (
+                'No jobs found'
+              )}
             </span>
             <div className="flex items-center gap-2">
               <span>Sort by:</span>
@@ -743,50 +754,34 @@ function JobsContent() {
                       <div className="flex flex-wrap items-center gap-2 mb-2">
                         {/* Source Badge */}
                         <span
-                          className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${sourceBadgeColor(
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${getSourceBadgeStyle(
                             job.source,
-                          )} flex items-center gap-1`}
+                          )}`}
                         >
                           <Globe className="w-3 h-3" />
-                          Source: {job.source || 'Company Career Website'}
+                          <span>{job.source}</span>
                         </span>
-
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300">
-                          {job.workMode}
+                        <span className="text-[11px] text-slate-400">
+                          {new Date(job.postedAt).toLocaleDateString()}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          {job.jobType}
-                        </span>
-                        {job.category && (
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                            {job.category}
-                          </span>
-                        )}
                       </div>
 
-                      <Link
-                        href={detailsLink}
-                        onClick={(e) => e.stopPropagation()}
-                        className="text-lg font-bold text-slate-900 dark:text-white hover:text-brand-600 dark:hover:text-brand-400 group-hover/card:text-brand-600 dark:group-hover/card:text-brand-400 transition"
-                      >
+                      <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white group-hover/card:text-brand-600 dark:group-hover/card:text-brand-400 transition truncate">
                         {job.title}
-                      </Link>
-                      <p className="text-sm font-medium text-slate-600 dark:text-slate-400 mt-0.5">
+                      </h2>
+                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
                         {job.company}
                       </p>
                     </div>
 
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSaveClick(job);
-                      }}
-                      className={`p-2 rounded-xl border transition flex items-center justify-center flex-shrink-0 self-start ${
+                      onClick={(e) => handleSaveJobToggle(job, e)}
+                      className={`p-2 rounded-xl border transition flex-shrink-0 ${
                         isSaved
-                          ? 'bg-brand-50/80 border-brand-200 text-brand-600 dark:bg-brand-950/70 dark:border-brand-800 dark:text-brand-400'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          ? 'border-brand-500 bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
                       }`}
-                      title={user ? (isSaved ? 'Job saved' : 'Save job') : 'Login to save job'}
+                      title={isSaved ? 'Remove from Saved Jobs' : 'Save Job'}
                     >
                       <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-brand-600 dark:fill-brand-400' : ''}`} />
                     </button>
@@ -861,8 +856,36 @@ function JobsContent() {
             })
           )}
 
-          {/* Pagination Controls */}
-          {totalPages > 1 && (
+          {/* ── UPGRADE PROMPT WHEN STARTER USER REACHES 25 JOBS CAP ── */}
+          {maxAllowed !== -1 && totalJobs > maxAllowed && (
+            <div className="mt-8 p-6 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-slate-900 dark:to-indigo-950/40 border border-blue-200 dark:border-indigo-900/60 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center flex-shrink-0">
+                  <Lock className="w-5 h-5 text-yellow-300" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Showing 25 of {totalJobs} jobs on your Starter Pass
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Unlock all {totalJobs - 25} remaining openings, direct feeds, and unlimited ATS scans.
+                  </p>
+                </div>
+              </div>
+
+              <Link
+                href="/plans"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition flex-shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+                <span>Upgrade to Pro (₹99)</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          )}
+
+          {/* Pagination Controls (Only shown when uncapped / pro) */}
+          {(maxAllowed === -1 || maxAllowed >= totalJobs) && totalPages > 1 && (
             <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{(currentPage - 1) * pageSize + 1}</span> to{' '}
@@ -919,8 +942,8 @@ function JobsContent() {
                           }}
                           className={`w-8 h-8 rounded-lg text-xs font-semibold transition ${
                             isActive
-                              ? 'bg-brand-600 text-white shadow-sm'
-                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              ? 'bg-brand-600 text-white font-bold'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
                           }`}
                         >
                           {pageNum}
@@ -946,28 +969,19 @@ function JobsContent() {
         </div>
       </div>
 
-      {/* Contextual Auth Modal */}
       <ContextualAuthModal
         isOpen={authModalOpen}
-        type={authModalType}
-        jobTitle={selectedJob?.title}
-        originalUrl={selectedJob?.originalUrl}
         onClose={() => setAuthModalOpen(false)}
-        onContinueWithoutTracking={() => {
-          if (selectedJob?.originalUrl) {
-            window.open(selectedJob.originalUrl, '_blank', 'noopener,noreferrer');
-          }
-        }}
+        contextType={authModalType}
+        jobTitle={selectedJob?.title}
+        companyName={selectedJob?.company}
       />
 
-      {/* Did You Apply? Confirmation Modal */}
       <DidYouApplyModal
         isOpen={applyModalOpen}
-        job={applyModalJob}
         onClose={() => setApplyModalOpen(false)}
-        onConfirmed={() => {
-          // Application successfully saved and confirmed as APPLIED in MongoDB
-        }}
+        job={applyModalJob}
+        onConfirm={() => setApplyModalOpen(false)}
       />
     </div>
   );
@@ -975,10 +989,14 @@ function JobsContent() {
 
 export default function JobsPage() {
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 py-8">
-      <Suspense fallback={<div className="p-12 text-center text-slate-400">Loading open jobs...</div>}>
-        <JobsContent />
-      </Suspense>
-    </div>
+    <Suspense
+      fallback={
+        <div className="min-h-[75vh] flex items-center justify-center text-slate-500">
+          Loading jobs...
+        </div>
+      }
+    >
+      <JobsContent />
+    </Suspense>
   );
 }

@@ -46,7 +46,8 @@ BACKEND_URL=http://localhost:5000
 # Next.js Environment Variables (Frontend)
 NEXT_PUBLIC_SUPABASE_URL=https://mytywaubhmpmyyblofri.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key_here
-NEXT_PUBLIC_API_URL=http://localhost:5000/api/v1
+NEXT_PUBLIC_API_
+URL=http://localhost:5000/api/v1
 ```
 
 > **Security Note**: Never commit `.env` to Git. The `.gitignore` file is pre-configured to ignore all `.env*` files.

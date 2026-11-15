@@ -18,6 +18,7 @@ async function runMigration() {
 
     const db = mongoose.connection.db;
     const usersCollection = db.collection('users');
+    const planHistoriesCollection = db.collection('plan_histories');
 
     // 1. Backfill is_admin: true for any existing ADMIN users
     const adminResult = await usersCollection.updateMany(
@@ -33,9 +34,35 @@ async function runMigration() {
     );
     console.log(`👥 Updated ${userResult.modifiedCount} user(s) without is_admin -> is_admin: false`);
 
-    // 3. Ensure indexes
+    // 3. Migrate old orders collection to plan_histories if exists
+    const collections = await db.listCollections().toArray();
+    const collectionNames = collections.map((c) => c.name);
+
+    if (collectionNames.includes('orders')) {
+      const oldOrdersCount = await db.collection('orders').countDocuments();
+      if (oldOrdersCount > 0) {
+        console.log(`📦 Found ${oldOrdersCount} records in 'orders'. Migrating to 'plan_histories'...`);
+        const oldOrders = await db.collection('orders').find().toArray();
+        for (const doc of oldOrders) {
+          const exists = await planHistoriesCollection.findOne({ gatewayOrderId: doc.gatewayOrderId });
+          if (!exists) {
+            await planHistoriesCollection.insertOne(doc);
+          }
+        }
+        console.log(`✅ Migrated existing orders into 'plan_histories'.`);
+      }
+    }
+
+    // 4. Ensure user indexes
     await usersCollection.createIndex({ is_admin: 1 }, { background: true });
-    console.log('📑 Verified index on "is_admin".');
+    await usersCollection.createIndex({ 'subscription.status': 1 }, { background: true });
+    console.log('📑 Verified user indexes.');
+
+    // 5. Ensure plan_histories indexes
+    await planHistoriesCollection.createIndex({ userId: 1 }, { background: true });
+    await planHistoriesCollection.createIndex({ gatewayOrderId: 1 }, { unique: true, background: true });
+    await planHistoriesCollection.createIndex({ status: 1 }, { background: true });
+    console.log('📑 Verified plan_histories indexes.');
 
     console.log('\n🎉 Migration completed successfully!\n');
   } catch (error) {
@@ -47,4 +74,3 @@ async function runMigration() {
 }
 
 runMigration();
-

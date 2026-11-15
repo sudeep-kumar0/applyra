@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 
 import Logo from './Logo';
 import { useAuth } from '@/context/AuthContext';
+import { usePlanAccess } from '@/hooks/usePlanAccess';
 import ThemeToggle from './ThemeToggle';
 import { fetchApi } from '@/lib/api';
 import {
@@ -25,6 +26,8 @@ import {
   Check,
   Moon,
   Sun,
+  Sparkles,
+  Lock,
 } from 'lucide-react';
 
 interface NotificationItem {
@@ -39,6 +42,7 @@ interface NotificationItem {
 
 export default function Navbar() {
   const { user, mongoUser, profile, isAdmin, logout } = useAuth();
+  const { canAccess } = usePlanAccess();
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
@@ -65,8 +69,11 @@ export default function Navbar() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
 
+  const hasAtsAccess = canAccess('atsScans');
+
   const publicNavLinks = [
     { label: 'Find Jobs', href: '/jobs' },
+    { label: 'Plans & Pricing', href: '/plans' },
     { label: 'How It Works', href: '/#how-it-works' },
     { label: 'Features', href: '/#features' },
     { label: 'About', href: '/#about' },
@@ -76,9 +83,13 @@ export default function Navbar() {
     { label: 'Find Jobs', href: '/jobs' },
     { label: 'Applications', href: '/applications' },
     { label: 'Saved Jobs', href: '/saved-jobs' },
-    { label: 'Resume & ATS', href: '/resume' },
+    {
+      label: 'Resume & ATS',
+      href: '/resume',
+      locked: !hasAtsAccess,
+    },
     { label: 'Matched for You', href: '/alerts' },
-    { label: 'Analytics', href: '/analytics' },
+    { label: 'Pricing', href: '/plans' },
   ];
 
   const activeLinks = user ? authNavLinks : publicNavLinks;
@@ -145,19 +156,22 @@ export default function Navbar() {
 
           {/* Desktop Navigation Links */}
           <nav className="hidden md:flex items-center space-x-1 lg:space-x-3">
-            {activeLinks.map((link) => {
+            {activeLinks.map((link: any) => {
               const isActive = pathname === link.href;
               return (
                 <Link
                   key={link.href}
                   href={link.href}
-                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors inline-flex items-center gap-1.5 ${
                     isActive
                       ? 'text-brand-600 dark:text-brand-400 bg-brand-50/70 dark:bg-brand-950/40 font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
                   }`}
                 >
-                  {link.label}
+                  <span>{link.label}</span>
+                  {link.locked && (
+                    <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                  )}
                 </Link>
               );
             })}
@@ -210,53 +224,47 @@ export default function Navbar() {
                     )}
                   </button>
 
-                  {/* Notifications Popover */}
+                  {/* Notification Dropdown Panel */}
                   {notificationsOpen && (
-                    <div
-                      onMouseLeave={() => setNotificationsOpen(false)}
-                      className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 py-2 z-50 animate-in fade-in zoom-in-95 duration-150"
-                    >
-                      <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Bell className="w-4 h-4 text-brand-600" />
-                          <span className="font-bold text-sm text-slate-900 dark:text-white">
-                            Notifications
-                          </span>
+                    <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                      <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                        <div>
+                          <h4 className="font-bold text-sm text-slate-900 dark:text-white">Notifications</h4>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Updates on applied jobs & platform activity
+                          </p>
                         </div>
                         {unreadCount > 0 && (
                           <button
                             onClick={handleMarkAllRead}
-                            className="text-xs text-brand-600 dark:text-brand-400 hover:underline"
+                            className="text-[11px] text-brand-600 dark:text-brand-400 font-semibold hover:underline"
                           >
-                            Mark all as read
+                            Mark all read
                           </button>
                         )}
                       </div>
 
                       <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                         {notifications.length === 0 ? (
-                          <div className="p-6 text-center text-xs text-slate-400">
-                            No notifications yet.
+                          <div className="p-8 text-center text-slate-400 text-xs">
+                            <Bell className="w-6 h-6 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
+                            No notifications yet
                           </div>
                         ) : (
                           notifications.map((n) => (
                             <div
                               key={n._id}
-                              onClick={(e) => handleMarkAsRead(n._id, e)}
-                              className={`p-3 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer transition flex items-start gap-3 ${
+                              onClick={(e) => !n.read && handleMarkAsRead(n._id, e)}
+                              className={`p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition cursor-pointer flex gap-3 ${
                                 !n.read ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
                               }`}
                             >
-                              <div
-                                className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${
-                                  !n.read ? 'bg-brand-600' : 'bg-transparent'
-                                }`}
-                              />
-                              <div className="flex-1">
-                                <p className="font-semibold text-slate-800 dark:text-slate-200">
+                              <div className="w-2 h-2 rounded-full bg-brand-600 mt-1.5 flex-shrink-0 opacity-0 group-hover:opacity-100" />
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                                   {n.title}
                                 </p>
-                                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                                <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">
                                   {n.message}
                                 </p>
                                 <span className="text-[10px] text-slate-400 mt-1 block">
@@ -271,34 +279,44 @@ export default function Navbar() {
                   )}
                 </div>
 
-                {/* User Dropdown */}
+                {/* User Avatar & Dropdown */}
                 <div className="relative">
                   <button
                     onClick={() => {
                       setUserDropdownOpen(!userDropdownOpen);
                       setNotificationsOpen(false);
                     }}
-                    className="flex items-center space-x-2 p-1.5 rounded-full border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    className="flex items-center gap-2 p-1.5 pl-3 rounded-full border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition"
                   >
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-brand-600 to-teal-500 text-white flex items-center justify-center text-xs font-bold shadow-sm">
-                      {profile?.fullName ? profile.fullName.charAt(0).toUpperCase() : user.email?.charAt(0).toUpperCase()}
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[100px] truncate">
+                      {profile?.fullName || user.email?.split('@')[0]}
+                    </span>
+                    <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-brand-600 to-teal-500 text-white flex items-center justify-center font-bold text-xs">
+                      {profile?.fullName
+                        ? profile.fullName.charAt(0).toUpperCase()
+                        : user.email?.charAt(0).toUpperCase()}
                     </div>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-500 mr-1" />
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                   </button>
 
                   {userDropdownOpen && (
-                    <div
-                      onMouseLeave={() => setUserDropdownOpen(false)}
-                      className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
-                    >
+                    <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
                       <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
-                        <p className="text-xs text-slate-400">Signed in as</p>
-                        <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {profile?.fullName || 'User'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {user.email}
                         </p>
-                        {isAdmin && (
+                        {isAdmin ? (
                           <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 rounded">
                             ADMINISTRATOR
+                          </span>
+                        ) : (
+                          <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 rounded uppercase tracking-wider">
+                            {mongoUser?.subscription?.status === 'ACTIVE'
+                              ? `${mongoUser.subscription.planId} plan`
+                              : 'Free plan'}
                           </span>
                         )}
                       </div>
@@ -328,6 +346,15 @@ export default function Navbar() {
                       >
                         <User className="w-4 h-4 mr-2.5 text-slate-400" />
                         Profile & Skills
+                      </Link>
+
+                      <Link
+                        href="/plans"
+                        onClick={() => setUserDropdownOpen(false)}
+                        className="flex items-center px-4 py-2.5 text-sm text-brand-600 dark:text-brand-400 font-semibold hover:bg-brand-50 dark:hover:bg-brand-950/40"
+                      >
+                        <Sparkles className="w-4 h-4 mr-2.5 text-brand-600" />
+                        Plans & Pricing
                       </Link>
 
                       {isAdmin && (
@@ -386,14 +413,17 @@ export default function Navbar() {
             {isDarkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             {isDarkMode ? 'Light mode' : 'Dark mode'}
           </button>
-          {activeLinks.map((link) => (
+          {activeLinks.map((link: any) => (
             <Link
               key={link.href}
               href={link.href}
               onClick={() => setMobileMenuOpen(false)}
-              className="block px-3 py-2 rounded-lg text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="flex items-center justify-between px-3 py-2 rounded-lg text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
-              {link.label}
+              <span>{link.label}</span>
+              {link.locked && (
+                <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+              )}
             </Link>
           ))}
 
@@ -418,52 +448,20 @@ export default function Navbar() {
                 onClick={() => setMobileMenuOpen(false)}
                 className="w-full py-2 text-center text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
               >
-                Admin Console Login
+                Admin Portal
               </Link>
             </div>
           ) : (
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
-              <div className="px-3 py-1 text-xs text-slate-400">
-                Signed in as <span className="font-semibold text-slate-700 dark:text-slate-200">{user.email}</span>
-              </div>
-              <Link
-                href="/dashboard"
-                onClick={() => setMobileMenuOpen(false)}
-                className="block px-3 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
-              >
-                Dashboard
-              </Link>
-              <Link
-                href="/applications"
-                onClick={() => setMobileMenuOpen(false)}
-                className="block px-3 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
-              >
-                Application Tracker
-              </Link>
-              <Link
-                href="/profile"
-                onClick={() => setMobileMenuOpen(false)}
-                className="block px-3 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
-              >
-                Profile & Skills
-              </Link>
-              {isAdmin && (
-                <Link
-                  href="/admin"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="block px-3 py-2 text-sm text-amber-600 font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg"
-                >
-                  Admin Console
-                </Link>
-              )}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
                   logout();
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-rose-600 font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg"
+                className="flex items-center w-full px-3 py-2 rounded-lg text-base font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
               >
-                Sign Out
+                <LogOut className="w-5 h-5 mr-3" />
+                Log out
               </button>
             </div>
           )}

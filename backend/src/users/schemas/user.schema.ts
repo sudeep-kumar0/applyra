@@ -22,6 +22,30 @@ export class User {
   @Prop({ type: Boolean, default: false, index: true })
   is_admin: boolean;
 
+  @Prop({
+    type: {
+      planId: { type: String, default: 'free' },
+      status: { type: String, default: 'INACTIVE' },
+      currentPeriodEnd: { type: Date, default: null },
+      orderId: { type: String, default: null },
+      updatedAt: { type: Date, default: Date.now },
+    },
+    default: () => ({
+      planId: 'free',
+      status: 'INACTIVE',
+      currentPeriodEnd: null,
+      orderId: null,
+      updatedAt: new Date(),
+    }),
+  })
+  subscription?: {
+    planId: string;
+    status: string;
+    currentPeriodEnd?: Date | null;
+    orderId?: string | null;
+    updatedAt?: Date;
+  };
+
   @Prop({ default: Date.now })
   lastLoginAt: Date;
 

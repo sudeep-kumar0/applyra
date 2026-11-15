@@ -31,6 +31,7 @@ export class AuthController {
         is_admin,
         is_Admin: is_admin,
         isAdmin: is_admin,
+        subscription: user.subscription,
         lastLoginAt: user.lastLoginAt,
         createdAt: user.createdAt,
       },
@@ -51,6 +52,7 @@ export class AuthController {
     );
 
     return {
+      success: true,
       user: {
         id: user._id,
         supabaseUserId: user.supabaseUserId,
@@ -59,6 +61,7 @@ export class AuthController {
         is_admin,
         is_Admin: is_admin,
         isAdmin: is_admin,
+        subscription: user.subscription,
         lastLoginAt: user.lastLoginAt,
         createdAt: user.createdAt,
       },
