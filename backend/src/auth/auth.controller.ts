@@ -11,17 +11,8 @@ export class AuthController {
   @UseGuards(SupabaseAuthGuard)
   async syncUser(@Request() req: any) {
     const user = req.user;
-    const metadata = req.supabaseUser?.user_metadata || {};
-    const fullName =
-      metadata.full_name ||
-      metadata.name ||
-      [metadata.given_name, metadata.family_name].filter(Boolean).join(' ') ||
-      '';
-    const profilePhoto = metadata.avatar_url || metadata.picture || '';
-
     const profile = await this.profilesService.findOrCreate(user._id, {
-      fullName,
-      profilePhoto,
+      fullName: req.supabaseUser.user_metadata?.full_name || '',
     });
 
     const is_admin = Boolean(
@@ -40,6 +31,7 @@ export class AuthController {
         is_admin,
         is_Admin: is_admin,
         isAdmin: is_admin,
+        subscription: user.subscription,
         lastLoginAt: user.lastLoginAt,
         createdAt: user.createdAt,
       },
@@ -60,6 +52,7 @@ export class AuthController {
     );
 
     return {
+      success: true,
       user: {
         id: user._id,
         supabaseUserId: user.supabaseUserId,
@@ -68,6 +61,7 @@ export class AuthController {
         is_admin,
         is_Admin: is_admin,
         isAdmin: is_admin,
+        subscription: user.subscription,
         lastLoginAt: user.lastLoginAt,
         createdAt: user.createdAt,
       },

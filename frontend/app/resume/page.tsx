@@ -4,6 +4,8 @@ import React, { useEffect, useState, useCallback, useRef, Suspense } from 'react
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { usePlanAccess } from '@/hooks/usePlanAccess';
+import { UpgradeModal } from '@/components/UpgradeModal';
 import { fetchApi } from '@/lib/api';
 import {
   UploadCloud,
@@ -25,6 +27,7 @@ import {
   ChevronRight,
   Target,
   Zap,
+  Lock,
 } from 'lucide-react';
 
 interface ResumeFile {
@@ -98,22 +101,23 @@ const BENCHMARK_ROLES: RoleBenchmark[] = [
     id: 'frontend-engineer',
     title: 'Frontend React Engineer',
     category: 'Web Development',
-    description: 'Performant web interfaces, state management, responsive designs, and client performance.',
-    skills: ['React', 'Next.js', 'TypeScript', 'JavaScript', 'Tailwind CSS', 'Redux', 'HTML', 'CSS', 'Web Performance'],
+    description: 'Modern responsive SPAs, Core Web Vitals, state management, and UI architecture.',
+    skills: ['React', 'Next.js', 'TypeScript', 'Tailwind CSS', 'Redux', 'JavaScript', 'HTML5', 'CSS3', 'REST APIs'],
   },
   {
-    id: 'cloud-devops-engineer',
-    title: 'DevOps & Cloud Engineer',
+    id: 'devops-engineer',
+    title: 'Cloud & DevOps Engineer',
     category: 'Infrastructure',
-    description: 'CI/CD automation, Kubernetes container orchestration, infrastructure as code, and cloud monitoring.',
-    skills: ['Docker', 'Kubernetes', 'AWS', 'Linux', 'CI/CD', 'Git', 'Terraform', 'Python', 'Bash'],
+    description: 'CI/CD pipelines, container orchestration, Infrastructure as Code, and observability.',
+    skills: ['AWS', 'Docker', 'Kubernetes', 'Terraform', 'CI/CD', 'Linux', 'Python', 'Bash', 'Prometheus'],
   },
 ];
 
 function ResumeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, isLoading } = useAuth();
+  const { user, mongoUser, isLoading } = useAuth();
+  const { canAccess, activePlanId } = usePlanAccess();
 
   const [activeResume, setActiveResume] = useState<ActiveResume | null>(null);
   const [files, setFiles] = useState<ResumeFile[]>([]);
@@ -122,7 +126,11 @@ function ResumeContent() {
   const [uploadError, setUploadError] = useState('');
   const [uploadSuccess, setUploadSuccess] = useState('');
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Check if ATS & Resume Vault is unlocked on user's plan
+  const hasAtsAccess = canAccess('atsScans');
 
   // ATS for specific job
   const jobSlugParam = searchParams.get('job') || '';
@@ -140,7 +148,10 @@ function ResumeContent() {
   }, [user, isLoading, router]);
 
   const loadActiveResumeAndFiles = useCallback(async () => {
-    if (!user) return;
+    if (!user || !hasAtsAccess) {
+      setLoadingFiles(false);
+      return;
+    }
     setLoadingFiles(true);
     try {
       const [activeRes, listRes] = await Promise.all([
@@ -160,47 +171,61 @@ function ResumeContent() {
       if (listRes && listRes.files) {
         setFiles(listRes.files);
       }
-    } catch {
-      setFiles([]);
+    } catch (err) {
+      console.warn('Failed to load resume data:', err);
     } finally {
       setLoadingFiles(false);
     }
-  }, [user]);
+  }, [user, hasAtsAccess]);
 
   useEffect(() => {
-    if (user) loadActiveResumeAndFiles();
-  }, [user, loadActiveResumeAndFiles]);
+    if (user && hasAtsAccess) {
+      loadActiveResumeAndFiles();
+    } else {
+      setLoadingFiles(false);
+    }
+  }, [user, hasAtsAccess, loadActiveResumeAndFiles]);
 
   const runAts = useCallback(
-    async (slug: string) => {
-      if (!slug.trim()) return;
+    async (jobSlug: string) => {
+      if (!user) return;
+      if (!hasAtsAccess) {
+        setUpgradeModalOpen(true);
+        return;
+      }
       setAtsLoading(true);
-      setAtsResult(null);
       setAtsError('');
       try {
-        const res = await fetchApi(`/resume/ats?job=${encodeURIComponent(slug.trim())}`);
+        const res = await fetchApi(`/resume/ats?job=${encodeURIComponent(jobSlug)}`);
         if (res && res.success) {
-          setAtsResult(res as AtsResult);
+          setAtsResult(res);
+        } else {
+          setAtsError(res?.message || 'Failed to analyze resume for this role.');
         }
       } catch (err: any) {
-        setAtsError(err.message || 'Could not compute ATS match score for this job.');
+        setAtsError(err.message || 'ATS analysis failed.');
       } finally {
         setAtsLoading(false);
       }
     },
-    [],
+    [user, hasAtsAccess],
   );
 
   // Auto-run ATS if ?job= param is present in URL
   useEffect(() => {
-    if (jobSlugParam && user) {
+    if (jobSlugParam && user && hasAtsAccess) {
       runAts(jobSlugParam);
     } else {
       setAtsResult(null);
     }
-  }, [user, jobSlugParam, runAts]);
+  }, [user, jobSlugParam, hasAtsAccess, runAts]);
 
   const handleFileUpload = async (file: File) => {
+    if (!hasAtsAccess) {
+      setUpgradeModalOpen(true);
+      return;
+    }
+
     setUploadError('');
     setUploadSuccess('');
     if (!file) return;
@@ -250,58 +275,48 @@ function ResumeContent() {
       setUploadError(err.message || 'Upload failed. Please try again.');
     } finally {
       setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) handleFileUpload(file);
-    e.target.value = '';
+    if (e.target.files && e.target.files[0]) {
+      handleFileUpload(e.target.files[0]);
+    }
   };
 
-  const handleDelete = async (fileKey: string) => {
-    if (!confirm('Delete this resume? This cannot be undone.')) return;
+  const handleDeleteResume = async (fileKey: string) => {
+    if (!confirm('Are you sure you want to remove this resume from your vault?')) return;
     setDeletingKey(fileKey);
     try {
-      const encodedKey = encodeURIComponent(fileKey);
-      await fetchApi(`/resume/${encodedKey}`, { method: 'DELETE' });
+      await fetchApi(`/resume/${encodeURIComponent(fileKey)}`, { method: 'DELETE' });
       await loadActiveResumeAndFiles();
-      if (jobSlugParam) {
-        runAts(jobSlugParam);
+      if (activeResume?.fileKey === fileKey) {
+        setActiveResume(null);
+        setAtsResult(null);
       }
     } catch (err: any) {
-      alert(err.message || 'Delete failed');
+      alert(`Could not delete resume: ${err.message || 'Unknown error'}`);
     } finally {
       setDeletingKey(null);
     }
   };
 
-  const formatSize = (bytes: number) => {
-    if (!bytes) return '';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
+  const scoreBadgeBg = (score: number) =>
+    score >= 70
+      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+      : score >= 40
+        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+        : 'bg-rose-50 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-200 dark:border-rose-800';
 
-  const scoreColor = (score: number) =>
-    score >= 80
-      ? 'text-emerald-600 dark:text-emerald-400'
-      : score >= 60
-        ? 'text-blue-600 dark:text-blue-400'
-        : score >= 40
-          ? 'text-amber-600 dark:text-amber-400'
-          : 'text-rose-600 dark:text-rose-400';
-
-  const scoreBg = (score: number) =>
-    score >= 80
+  const scoreCardRing = (score: number) =>
+    score >= 70
       ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
-      : score >= 60
-        ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
-        : score >= 40
-          ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
-          : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800';
+      : score >= 40
+        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+        : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800';
 
-  if (isLoading || !user) {
+  if (isLoading || !user || !mongoUser) {
     return (
       <div className="min-h-[75vh] flex items-center justify-center text-slate-500">
         <Loader2 className="w-5 h-5 animate-spin text-brand-600 mr-2" />
@@ -329,10 +344,16 @@ function ResumeContent() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
           <div>
             <div className="flex items-center gap-2 mb-1">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                <Shield className="w-3 h-3" />
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center gap-1">
+                <Shield className="w-3 h-3 text-brand-600" />
                 ATS Engine & Vault
               </span>
+              {!hasAtsAccess && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  <Lock className="w-3 h-3" />
+                  Locked
+                </span>
+              )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
               Resume & ATS Matcher
@@ -351,172 +372,182 @@ function ResumeContent() {
           </Link>
         </div>
 
-        {/* ── SLEEK ACTIVE RESUME BAR (Compact - No giant empty dropzone) ── */}
-        <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className={`w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                  activeResume?.hasResume
-                    ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/80 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
-                    : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                }`}
-              >
-                {activeResume?.hasResume ? <FileCheck className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Active Resume
-                  </span>
-                  {activeResume?.hasResume && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
-                      Live for ATS
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
-                  {activeResume?.hasResume ? activeResume.fileName : 'No resume uploaded yet'}
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  {activeResume?.hasResume && activeResume.uploadedAt
-                    ? `Uploaded on ${new Date(activeResume.uploadedAt).toLocaleDateString()}`
-                    : 'PDF or DOCX (Max 10MB) — parsed automatically'}
-                </p>
-              </div>
+        {/* ── LOCK SCREEN IF ON FREE OR STARTER PASS (Starts from Pro) ── */}
+        {!hasAtsAccess ? (
+          <div className="p-8 sm:p-12 rounded-3xl bg-white dark:bg-slate-900 border-2 border-dashed border-amber-300 dark:border-amber-700/60 text-center shadow-sm">
+            <div className="w-16 h-16 rounded-3xl bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center mb-4 ring-8 ring-amber-50 dark:ring-amber-950/40">
+              <Lock className="w-8 h-8" />
             </div>
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 uppercase tracking-wider">
+              Available on Pro Career Pass
+            </span>
+            <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-3">
+              Unlock ATS Resume Diagnostics & Vault
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-2 leading-relaxed">
+              Your current plan ({activePlanId === 'starter' ? 'Starter Pass' : 'Free Member'}) is dedicated to job feeds and tracking. Resume Vault storage & ATS keyword matching are unlocked with the <strong>Pro Career Pass (₹99)</strong>.
+            </p>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto flex-shrink-0">
+            <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
               <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold shadow-sm transition disabled:opacity-50"
+                onClick={() => setUpgradeModalOpen(true)}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition hover:scale-[1.02]"
               >
-                {uploading ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Uploading & Parsing...</span>
-                  </>
-                ) : (
-                  <>
-                    <UploadCloud className="w-3.5 h-3.5" />
-                    <span>{activeResume?.hasResume ? 'Replace / Upload New' : 'Upload Resume'}</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Feedback alerts */}
-          {uploadSuccess && (
-            <div className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs">
-              <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-              <span>{uploadSuccess}</span>
-            </div>
-          )}
-          {uploadError && (
-            <div className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
-              <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-              <span>{uploadError}</span>
-            </div>
-          )}
-        </div>
-
-        {/* ── CASE 1: SPECIFIC JOB ATS MATCH VIEW (When ?job= is passed) ── */}
-        {jobSlugParam ? (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
-              <button
-                onClick={() => router.push('/resume')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-brand-600 transition"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to General Roles & Overview</span>
+                <Sparkles className="w-4 h-4 text-yellow-300" />
+                <span>Upgrade to Pro Career Pass (₹99)</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
 
               <Link
-                href={`/jobs/${jobSlugParam}`}
-                className="text-xs font-semibold text-brand-600 hover:underline inline-flex items-center gap-1"
+                href="/jobs"
+                className="w-full sm:w-auto px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition text-center"
               >
-                <span>View Full Job Listing</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                Browse Open Jobs
               </Link>
             </div>
+          </div>
+        ) : (
+          <>
+            {/* ── SLEEK ACTIVE RESUME BAR (Compact - No giant empty dropzone) ── */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                      activeResume?.hasResume
+                        ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/80 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
+                        : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                    }`}
+                  >
+                    {activeResume?.hasResume ? <FileCheck className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Active Resume
+                      </span>
+                      {activeResume?.hasResume && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
+                          Live for ATS
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                      {activeResume?.hasResume ? activeResume.fileName : 'No active resume uploaded'}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {activeResume?.hasResume && activeResume.uploadedAt
+                        ? `Uploaded on ${new Date(activeResume.uploadedAt).toLocaleDateString()}`
+                        : 'PDF or DOCX (Max 10MB) — parsed automatically'}
+                    </p>
+                  </div>
+                </div>
 
-            {atsLoading && (
-              <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800">
-                <Loader2 className="w-8 h-8 animate-spin text-brand-600 mx-auto mb-3" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                  Scanning your resume against this job...
-                </p>
-                <p className="text-xs text-slate-400 mt-1">Comparing required skills and keywords</p>
-              </div>
-            )}
-
-            {atsError && (
-              <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">ATS Check Failed</p>
-                  <p className="text-xs mt-1">{atsError}</p>
+                <div className="flex items-center gap-2 self-start sm:self-auto flex-shrink-0">
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploading}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-xs font-semibold shadow-sm transition disabled:opacity-50"
+                  >
+                    {uploading ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Uploading & Parsing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <UploadCloud className="w-3.5 h-3.5" />
+                        <span>{activeResume?.hasResume ? 'Replace / Upload New' : 'Upload Resume'}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
-            )}
 
-            {atsResult && !atsLoading && (
+              {/* Feedback alerts */}
+              {uploadSuccess && (
+                <div className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs">
+                  <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>{uploadSuccess}</span>
+                </div>
+              )}
+              {uploadError && (
+                <div className="mt-3 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* ── CASE 1: SPECIFIC JOB ATS MATCH VIEW (When ?job= is passed) ── */}
+            {jobSlugParam ? (
               <div className="space-y-6">
-                {!atsResult.hasResume ? (
-                  <div className="p-8 rounded-3xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-center max-w-lg mx-auto">
-                    <AlertCircle className="w-10 h-10 text-amber-600 mx-auto mb-3" />
-                    <h3 className="text-base font-bold text-amber-900 dark:text-amber-200">
-                      Resume Required for ATS Scoring
-                    </h3>
-                    <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 leading-relaxed">
-                      You are inspecting <strong>{atsResult.jobTitle}</strong> at <strong>{atsResult.company}</strong>. Upload your resume above to calculate your exact match score.
+                <div className="flex items-center justify-between">
+                  <button
+                    onClick={() => router.push('/resume')}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-brand-600 transition"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to General Roles & Overview</span>
+                  </button>
+
+                  <Link
+                    href={`/jobs/${jobSlugParam}`}
+                    className="text-xs font-semibold text-brand-600 hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>View Full Job Listing</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                {atsLoading && (
+                  <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800">
+                    <Loader2 className="w-8 h-8 animate-spin text-brand-600 mx-auto mb-3" />
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                      Scanning your resume against this job...
                     </p>
-                    <button
-                      onClick={() => fileInputRef.current?.click()}
-                      className="mt-4 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs shadow transition"
-                    >
-                      Upload Resume Now
-                    </button>
+                    <p className="text-xs text-slate-400 mt-1">Extracting skills and computing match score</p>
                   </div>
-                ) : (
+                )}
+
+                {atsError && (
+                  <div className="p-6 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-3 text-rose-700 dark:text-rose-300 text-xs">
+                    <AlertCircle className="w-5 h-5 flex-shrink-0 text-rose-600" />
+                    <div>
+                      <p className="font-bold">ATS Analysis Error</p>
+                      <p className="text-[11px] opacity-90">{atsError}</p>
+                    </div>
+                  </div>
+                )}
+
+                {atsResult && !atsLoading && (
                   <>
-                    {/* Main Score Hero Card */}
+                    {/* Score Card Banner */}
                     <div
-                      className={`p-6 sm:p-8 rounded-3xl border shadow-sm flex flex-col md:flex-row items-center justify-between gap-6 ${scoreBg(
+                      className={`p-6 sm:p-8 rounded-3xl border ${scoreCardRing(
                         atsResult.score,
-                      )}`}
+                      )} shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6`}
                     >
-                      <div className="flex flex-col sm:flex-row items-center gap-6 text-center sm:text-left">
-                        <div className="flex-shrink-0">
-                          <div
-                            className={`text-5xl sm:text-6xl font-black font-mono tracking-tight ${scoreColor(
-                              atsResult.score,
-                            )}`}
-                          >
-                            {atsResult.score}%
-                          </div>
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold mt-1.5 ${scoreColor(
-                              atsResult.score,
-                            )} bg-white/70 dark:bg-slate-900/70 border border-current`}
-                          >
-                            {atsResult.level} Match
+                      <div className="flex items-center gap-5">
+                        <div
+                          className={`w-20 h-20 sm:w-24 sm:h-24 rounded-2xl flex flex-col items-center justify-center font-black ${scoreBadgeBg(
+                            atsResult.score,
+                          )} shadow-inner flex-shrink-0`}
+                        >
+                          <span className="text-2xl sm:text-3xl tracking-tight">{atsResult.score}%</span>
+                          <span className="text-[10px] uppercase font-bold tracking-wider mt-0.5">
+                            {atsResult.level}
                           </span>
                         </div>
 
                         <div>
-                          <div className="flex items-center gap-2 mb-1 justify-center sm:justify-start">
-                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                              Target Role
-                            </span>
-                          </div>
-                          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            ATS Fit for Target Role
+                          </span>
+                          <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-0.5">
                             {atsResult.jobTitle}
                           </h2>
-                          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                          <p className="text-xs font-semibold text-brand-600 dark:text-brand-400">
                             {atsResult.company}
                           </p>
                           <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 max-w-xl leading-relaxed">
@@ -597,205 +628,203 @@ function ResumeContent() {
                   </>
                 )}
               </div>
-            )}
-          </div>
-        ) : (
-          /* ── CASE 2: GENERAL ATS BENCHMARK DASHBOARD (Navbar Direct Visit) ── */
-          <div className="space-y-6">
-            {/* Header info card */}
-            <div className="p-6 bg-gradient-to-r from-brand-600 via-indigo-600 to-teal-600 rounded-3xl text-white shadow-md">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/20 uppercase tracking-wider">
-                    General Role Benchmark
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-black mt-2">
-                    Industry Role ATS Benchmark
-                  </h2>
-                  <p className="text-xs text-white/80 mt-1 max-w-xl leading-relaxed">
-                    Compare your active resume against industry-standard requirements for core tech roles. Select a role below to see how competitive your resume is.
-                  </p>
-                </div>
+            ) : (
+              /* ── CASE 2: GENERAL ATS BENCHMARK DASHBOARD (Navbar Direct Visit) ── */
+              <div className="space-y-6">
+                {/* Header info card */}
+                <div className="p-6 bg-gradient-to-r from-brand-600 via-indigo-600 to-teal-600 rounded-3xl text-white shadow-md">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/20 uppercase tracking-wider">
+                        General Role Benchmark
+                      </span>
+                      <h2 className="text-xl sm:text-2xl font-black mt-2">
+                        Industry Role ATS Benchmark
+                      </h2>
+                      <p className="text-xs text-white/80 mt-1 max-w-xl leading-relaxed">
+                        Compare your active resume against industry-standard requirements for core tech roles. Select a role below to see how competitive your resume is.
+                      </p>
+                    </div>
 
-                <Link
-                  href="/jobs"
-                  className="px-4 py-2.5 rounded-xl bg-white text-brand-700 hover:bg-slate-100 text-xs font-bold shadow transition self-start md:self-auto flex-shrink-0 flex items-center gap-1.5"
-                >
-                  <span>Match Against Live Jobs</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-
-            {/* Role benchmark selector tabs */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-              {BENCHMARK_ROLES.map((r) => {
-                const isSelected = selectedBenchmarkId === r.id;
-                return (
-                  <button
-                    key={r.id}
-                    onClick={() => setSelectedBenchmarkId(r.id)}
-                    className={`p-3.5 rounded-2xl border text-left transition ${
-                      isSelected
-                        ? 'bg-brand-50 border-brand-500 text-brand-700 dark:bg-brand-950/70 dark:border-brand-500 dark:text-brand-300 ring-2 ring-brand-500/20'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
-                    }`}
-                  >
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block truncate">
-                      {r.category}
-                    </span>
-                    <p className="text-xs font-bold mt-1 line-clamp-1">{r.title}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Selected benchmark inspection card */}
-            <div className="p-6 sm:p-8 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Target className="w-4 h-4 text-brand-600" />
-                    <span className="text-xs font-bold text-brand-600 uppercase tracking-wider">
-                      {selectedBenchmark.category}
-                    </span>
-                  </div>
-                  <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white mt-0.5">
-                    {selectedBenchmark.title}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
-                    {selectedBenchmark.description}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    {selectedBenchmark.skills.length} Standard Requirements
-                  </span>
-                </div>
-              </div>
-
-              {/* Benchmark skill checklist */}
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-                  Essential Industry Skills for this Role:
-                </h4>
-                <div className="flex flex-wrap gap-2">
-                  {selectedBenchmark.skills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    <Link
+                      href="/jobs"
+                      className="px-4 py-2.5 rounded-xl bg-white text-brand-700 hover:bg-slate-100 text-xs font-bold shadow transition self-start md:self-auto flex-shrink-0 flex items-center gap-1.5"
                     >
-                      <Zap className="w-3 h-3 text-amber-500" />
-                      {skill}
-                    </span>
-                  ))}
+                      <span>Match Against Live Jobs</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </div>
+
+                {/* Role benchmark selector tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {BENCHMARK_ROLES.map((r) => {
+                    const isSelected = selectedBenchmarkId === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        onClick={() => setSelectedBenchmarkId(r.id)}
+                        className={`p-3.5 rounded-2xl border text-left transition ${
+                          isSelected
+                            ? 'bg-brand-50 border-brand-500 text-brand-700 dark:bg-brand-950/70 dark:border-brand-500 dark:text-brand-300 ring-2 ring-brand-500/20'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <p className="text-[10px] font-bold uppercase tracking-wider opacity-60">
+                          {r.category}
+                        </p>
+                        <p className="text-xs font-bold mt-1 line-clamp-1">{r.title}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Role Diagnostic Panel */}
+                <div className="p-6 sm:p-8 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Target Diagnostic Role
+                      </span>
+                      <h3 className="text-lg font-black text-slate-900 dark:text-white mt-0.5">
+                        {selectedBenchmark.title}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
+                        {selectedBenchmark.description}
+                      </p>
+                    </div>
+
+                    <Link
+                      href={`/jobs?search=${encodeURIComponent(selectedBenchmark.title)}`}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition flex items-center gap-1.5 self-start sm:self-auto"
+                    >
+                      <Briefcase className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Find {selectedBenchmark.title} Openings</span>
+                    </Link>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
+                      <Target className="w-4 h-4 text-brand-600" />
+                      Critical Industry ATS Keywords Evaluated
+                    </h4>
+                    <div className="flex flex-wrap gap-2">
+                      {selectedBenchmark.skills.map((skill) => (
+                        <span
+                          key={skill}
+                          className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-brand-500" />
+                          {skill}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* ── PRIVATE RESUME VAULT (Multiple Resumes) ── */}
+                <div className="p-6 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                        <Layers className="w-4 h-4 text-brand-600" />
+                        Private Resume Vault
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Resumes stored privately in your vault for rapid tailoring and ATS scans.
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploading}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition"
+                    >
+                      + Add Resume
+                    </button>
+                  </div>
+
+                  {loadingFiles ? (
+                    <div className="py-8 text-center text-slate-400 text-xs">
+                      <Loader2 className="w-4 h-4 animate-spin mx-auto mb-2 text-brand-600" />
+                      Loading vault files...
+                    </div>
+                  ) : files.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400 text-xs">
+                      <FileText className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
+                      No resumes saved in vault yet. Upload one above to get started.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {files.map((f) => {
+                        const isActive = activeResume?.fileKey === f.fileKey;
+                        const isDeleting = deletingKey === f.fileKey;
+
+                        return (
+                          <div
+                            key={f.fileKey}
+                            className="py-3 flex items-center justify-between gap-4 first:pt-0 last:pb-0"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <FileText className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                  {f.name}
+                                </p>
+                                <p className="text-[10px] text-slate-400">
+                                  {new Date(f.createdAt).toLocaleDateString()} • {(f.size / 1024).toFixed(0)} KB
+                                  {isActive && (
+                                    <span className="ml-2 font-bold text-emerald-600 dark:text-emerald-400">
+                                      • (Active Resume)
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              {f.signedUrl && (
+                                <a
+                                  href={f.signedUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 transition"
+                                  title="Download Resume"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                              <button
+                                onClick={() => handleDeleteResume(f.fileKey)}
+                                disabled={isDeleting}
+                                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition disabled:opacity-50"
+                                title="Delete from Vault"
+                              >
+                                {isDeleting ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <span className="text-slate-600 dark:text-slate-300">
-                  Ready to test your resume against real, live openings with hiring companies?
-                </span>
-                <Link
-                  href="/jobs"
-                  className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold transition self-start sm:self-auto flex items-center gap-1.5"
-                >
-                  <span>Explore Open Positions</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-          </div>
+            )}
+          </>
         )}
-
-        {/* ── UPLOADED RESUMES LIST (Compact Vault Table) ─────────────── */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <FileText className="w-4 h-4 text-brand-600" />
-              Uploaded Resume Vault
-            </h2>
-            <button
-              onClick={loadActiveResumeAndFiles}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-              title="Refresh"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {loadingFiles ? (
-            <div className="p-8 text-center text-slate-400 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span className="text-xs">Loading vault files...</span>
-            </div>
-          ) : files.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 text-xs">
-              No resumes uploaded yet. Click <strong>Upload Resume</strong> above to start.
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-              {files.map((f) => {
-                const isActive = activeResume?.fileKey === f.fileKey;
-                return (
-                  <li
-                    key={f.fileKey}
-                    className="flex items-center justify-between gap-4 px-6 py-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition text-xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-brand-50 dark:bg-brand-950/60 flex items-center justify-center text-brand-600 flex-shrink-0">
-                        <FileText className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-slate-900 dark:text-white truncate">
-                            {f.name}
-                          </p>
-                          {isActive && (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                              Active
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-400">
-                          {formatSize(f.size)} ·{' '}
-                          {f.createdAt ? new Date(f.createdAt).toLocaleDateString() : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      {f.signedUrl && (
-                        <a
-                          href={f.signedUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-950/60 transition"
-                          title="Download"
-                        >
-                          <Download className="w-4 h-4" />
-                        </a>
-                      )}
-                      <button
-                        onClick={() => handleDelete(f.fileKey)}
-                        disabled={deletingKey === f.fileKey}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition"
-                        title="Delete"
-                      >
-                        {deletingKey === f.fileKey ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Trash2 className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
       </div>
+
+      <UpgradeModal
+        isOpen={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        featureName="ATS Resume Diagnostics & Vault"
+        recommendedPlanId="pro"
+      />
     </div>
   );
 }

@@ -11,7 +11,14 @@ export interface MongoUser {
   email: string;
   role: 'USER' | 'ADMIN';
   is_admin?: boolean;
+  is_Admin?: boolean;
   isAdmin?: boolean;
+  subscription?: {
+    planId: string;
+    status: string;
+    currentPeriodEnd?: string | null;
+    orderId?: string | null;
+  };
   lastLoginAt: string;
   createdAt: string;
 }
@@ -52,11 +59,25 @@ interface AuthContextType {
   ) => Promise<{ error: any; data: any }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<AuthContextType>({
+  user: null,
+  mongoUser: null,
+  profile: null,
+  session: null,
+  isLoading: true,
+  isAdmin: false,
+  login: async () => ({ error: null, data: null }),
+  signup: async () => ({ error: null, data: null }),
+  signInWithOAuth: async () => ({ error: null, data: null }),
+  logout: async () => {},
+  refreshProfile: async () => {},
+  refreshUser: async () => {},
+});
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<SupabaseUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [mongoUser, setMongoUser] = useState<MongoUser | null>(null);
@@ -75,7 +96,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.warn('Could not sync user with MongoDB API:', err);
-      // Fallback in case backend is offline during early frontend dev
       if (fallbackUser) {
         setMongoUser({
           id: fallbackUser.id,
@@ -101,8 +121,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const refreshUser = async () => {
+    try {
+      const res = await fetchApi('/auth/me');
+      if (res && res.user) {
+        setMongoUser(res.user);
+        if (res.profile) setProfile(res.profile);
+      }
+    } catch (err) {
+      console.warn('Error refreshing user:', err);
+    }
+  };
+
   useEffect(() => {
-    // Initial session retrieval
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
       setUser(session?.user ?? null);
@@ -112,7 +143,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(false);
     });
 
-    // Listen to auth state transitions
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
@@ -139,37 +169,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signup = async (email: string, password: string, fullName: string) => {
-    // MANDATORY RULE: Role is ALWAYS USER. No admin registration allowed from frontend.
     const res = await supabase.auth.signUp({
       email,
       password,
-      options: {
-        data: {
-          full_name: fullName,
-        },
-      },
+      options: { data: { full_name: fullName } },
     });
     return res;
   };
 
   const signInWithOAuth = async (
     provider: 'google' | 'linkedin_oidc',
-    targetRedirect = '/dashboard',
+    redirectTo?: string,
   ) => {
-    try {
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      const callbackUrl = `${origin}/auth/callback?redirect=${encodeURIComponent(targetRedirect)}`;
+    const callbackUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/auth/callback${
+            redirectTo ? `?redirect=${encodeURIComponent(redirectTo)}` : ''
+          }`
+        : undefined;
 
-      const res = await supabase.auth.signInWithOAuth({
-        provider,
-        options: {
-          redirectTo: callbackUrl,
-        },
-      });
-      return res;
-    } catch (err: any) {
-      return { error: err, data: null };
-    }
+    const res = await supabase.auth.signInWithOAuth({
+      provider,
+      options: {
+        redirectTo: callbackUrl,
+        queryParams:
+          provider === 'google'
+            ? {
+                access_type: 'offline',
+                prompt: 'consent',
+              }
+            : undefined,
+      },
+    });
+    return res;
   };
 
   const logout = async () => {
@@ -182,8 +214,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAdmin = Boolean(
     mongoUser?.is_admin === true ||
+    mongoUser?.is_Admin === true ||
     mongoUser?.isAdmin === true ||
-    mongoUser?.role === 'ADMIN',
+    mongoUser?.role === 'ADMIN'
   );
 
   return (
@@ -200,17 +233,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signInWithOAuth,
         logout,
         refreshProfile,
+        refreshUser,
       }}
     >
       {children}
     </AuthContext.Provider>
   );
-}
+};
 
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-}
+export const useAuth = () => useContext(AuthContext);

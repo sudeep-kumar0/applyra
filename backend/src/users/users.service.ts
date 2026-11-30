@@ -7,9 +7,7 @@ import { User, UserDocument, UserRole } from './schemas/user.schema';
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
-  constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
-  ) {}
+  constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) {}
 
   async findBySupabaseId(supabaseUserId: string): Promise<UserDocument | null> {
     return this.userModel.findOne({ supabaseUserId }).exec();
@@ -23,14 +21,13 @@ export class UsersService {
     return this.userModel.findById(id).exec();
   }
 
-  async syncSupabaseUser(supabaseUserId: string, email: string): Promise<UserDocument> {
+  async createOrUpdateFromSupabase(supabaseUserId: string, email: string): Promise<UserDocument> {
     const normalizedEmail = email.toLowerCase().trim();
     let user = await this.userModel.findOne({
       $or: [{ supabaseUserId }, { email: normalizedEmail }],
     });
 
     if (!user) {
-      this.logger.log(`Creating new MongoDB user for Supabase ID: ${supabaseUserId}`);
       user = new this.userModel({
         supabaseUserId,
         email: normalizedEmail,
@@ -39,6 +36,7 @@ export class UsersService {
         lastLoginAt: new Date(),
       });
       await user.save();
+      this.logger.log(`Created new standard user in MongoDB: ${normalizedEmail}`);
     } else {
       user.supabaseUserId = supabaseUserId;
       user.lastLoginAt = new Date();
@@ -48,26 +46,14 @@ export class UsersService {
     return user;
   }
 
-  async setUserRole(email: string, role: UserRole): Promise<UserDocument | null> {
+  async setUserRole(email: string, role: UserRole, is_admin?: boolean): Promise<UserDocument | null> {
     const normalizedEmail = email.toLowerCase().trim();
+    const adminFlag = is_admin !== undefined ? is_admin : role === UserRole.ADMIN;
     const user = await this.userModel.findOneAndUpdate(
       { email: normalizedEmail },
-      { role, is_admin: role === UserRole.ADMIN },
+      { role, is_admin: adminFlag },
       { new: true },
     );
     return user;
-  }
-
-  async countUsers(): Promise<number> {
-    return this.userModel.countDocuments();
-  }
-
-  async findAll(page = 1, limit = 20): Promise<{ users: UserDocument[]; total: number }> {
-    const skip = (page - 1) * limit;
-    const [users, total] = await Promise.all([
-      this.userModel.find().select('-__v').sort({ createdAt: -1 }).skip(skip).limit(limit).exec(),
-      this.userModel.countDocuments(),
-    ]);
-    return { users, total };
   }
 }
